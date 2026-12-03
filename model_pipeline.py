@@ -206,6 +206,11 @@ def train_model(x_train, y_train, model_name="decision_tree"):
 # ======================================================================
 def evaluate_model(model, x_test, y_test):
     """Évalue le modèle sur le jeu de test et le compare aux seuils de la Phase 1."""
+    if len(set(y_test)) < 2:
+        raise ValueError(
+            "Les données de test doivent contenir les deux classes (0 et 1)."
+        )
+
     y_pred = model.predict(x_test)
     y_proba = model.predict_proba(x_test)[:, 1]
     tn, fp, fn, tp = confusion_matrix(y_test, y_pred).ravel()

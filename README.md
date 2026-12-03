@@ -47,3 +47,4 @@ python3 main.py --predict      # prédictions sur le jeu de test
 python3 main.py --train --model knn    # modèle KNN (comparaison)
 jupyter notebook               # ouvrir pipeline_demo.ipynb
 ```
+# Webhook integration test

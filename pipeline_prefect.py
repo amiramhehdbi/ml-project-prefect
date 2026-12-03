@@ -1,18 +1,15 @@
 """
 Atelier 3 - Pipeline ML orchestré avec Prefect.
 
-Tasks:
-    Installation, qualité, sécurité, tests,
-    préparation, entraînement, sauvegarde,
-    chargement, évaluation et prédiction.
-
 Flows:
-    all, train, evaluate, code, install
+    all, train, evaluate, predict, install, clean, code
 """
 
 import argparse
+import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 from prefect import flow, get_run_logger, task
 
@@ -24,6 +21,8 @@ from model_pipeline import (
     train_model,
 )
 
+PROJECT_DIR = Path(__file__).resolve().parent
+
 CODE_FILES = [
     "model_pipeline.py",
     "main.py",
@@ -31,18 +30,14 @@ CODE_FILES = [
 ]
 
 
-# ============================================================
-# TASKS : Installation et qualité du code
-# ============================================================
-
-
 def _run(command):
-    """Exécute une commande et signale toute erreur."""
+    """Exécute une commande dans le dossier du projet."""
     logger = get_run_logger()
     logger.info("Commande : %s", " ".join(command))
 
     result = subprocess.run(
         command,
+        cwd=PROJECT_DIR,
         capture_output=True,
         text=True,
     )
@@ -54,6 +49,12 @@ def _run(command):
 
     if result.returncode != 0:
         raise RuntimeError(f"Échec ({result.returncode}) : {' '.join(command)}")
+
+
+@task(name="0. Mettre à jour le dépôt GitHub")
+def update_repository():
+    """Récupère les dernières modifications du dépôt distant."""
+    _run(["git", "pull", "--ff-only"])
 
 
 @task(name="1. Installer les dépendances")
@@ -72,14 +73,7 @@ def install_dependencies():
 
 @task(name="Formatage du code")
 def format_code():
-    _run(
-        [
-            sys.executable,
-            "-m",
-            "black",
-            *CODE_FILES,
-        ]
-    )
+    _run([sys.executable, "-m", "black", *CODE_FILES])
 
 
 @task(name="Qualité du code")
@@ -121,11 +115,6 @@ def run_unit_tests():
             "test_model_pipeline.py",
         ]
     )
-
-
-# ============================================================
-# TASKS : Machine Learning
-# ============================================================
 
 
 @task(name="2. Préparation des données")
@@ -175,42 +164,103 @@ def predict_model_task(trained_model, loaded_model, x_test, y_test):
     return predictions
 
 
-# ============================================================
-# FLOWS
-# ============================================================
+@task(name="Prédiction avec le modèle sauvegardé")
+def predict_saved_model_task(model, x_test):
+    """Effectue les prédictions avec un modèle déjà chargé."""
+    logger = get_run_logger()
+
+    predictions = model.predict(x_test)
+
+    logger.info("Prédictions : %s", predictions[:10])
+
+    return predictions
+
+
+@task(name="Nettoyer les fichiers générés")
+def clean_generated_files():
+    """Supprime les modèles et fichiers temporaires générés."""
+    logger = get_run_logger()
+
+    files_to_remove = [
+        "model.joblib",
+        "preprocessor.joblib",
+        ".coverage",
+    ]
+
+    directories_to_remove = [
+        "__pycache__",
+        ".pytest_cache",
+    ]
+
+    for filename in files_to_remove:
+        path = PROJECT_DIR / filename
+
+        if path.is_file():
+            path.unlink()
+            logger.info("Fichier supprimé : %s", filename)
+
+    for dirname in directories_to_remove:
+        path = PROJECT_DIR / dirname
+
+        if path.is_dir():
+            shutil.rmtree(path)
+            logger.info("Dossier supprimé : %s", dirname)
+
+    logger.info("Nettoyage terminé. Le dossier data est conservé.")
 
 
 @flow(name="code")
 def code_flow():
-    """Vérification du code : formatage, qualité, sécurité et tests."""
+    """Formatage, qualité, sécurité et tests."""
     format_code()
     check_quality()
     check_security()
     run_unit_tests()
 
 
+@flow(name="install")
+def install_flow():
+    """Installation des dépendances du projet."""
+    install_dependencies()
+
+
+@flow(name="clean")
+def clean_flow():
+    """Nettoyage des fichiers générés."""
+    clean_generated_files()
+
+
 @flow(name="train")
 def train_flow():
-    """Préparation des données et entraînement."""
+    """Préparation des données, entraînement et sauvegarde."""
     x_train, x_test, y_train, y_test = prepare_data_task()
     model = train_model_task(x_train, y_train)
-
+    save_model_task(model)
     return model
 
 
 @flow(name="evaluate")
 def evaluate_flow():
-    """Préparation des données, chargement et évaluation."""
+    """Chargement du modèle et évaluation."""
     x_train, x_test, y_train, y_test = prepare_data_task()
-
     model = load_model_task()
-
     return evaluate_model_task(model, x_test, y_test)
+
+
+@flow(name="predict")
+def predict_flow():
+    """Chargement du modèle et prédiction."""
+    x_train, x_test, y_train, y_test = prepare_data_task()
+    model = load_model_task()
+    return predict_saved_model_task(model, x_test)
 
 
 @flow(name="all")
 def all_flow():
     """Pipeline complète du projet Adult Census Income."""
+
+    # 0. Mise à jour du dépôt distant
+    update_repository()
 
     # 1. Installation et vérification du code
     install_dependencies()
@@ -224,12 +274,8 @@ def all_flow():
     save_model_task(trained_model)
     loaded_model = load_model_task()
 
-    # 4. Évaluation et prédiction avec le modèle chargé
-    metrics = evaluate_model_task(
-        loaded_model,
-        x_test,
-        y_test,
-    )
+    # 4. Évaluation et prédiction
+    metrics = evaluate_model_task(loaded_model, x_test, y_test)
 
     predict_model_task(
         trained_model,
@@ -241,15 +287,14 @@ def all_flow():
     return metrics
 
 
-# ============================================================
-# EXECUTION EN LIGNE DE COMMANDE
-# ============================================================
-
 FLOWS = {
     "all": all_flow,
     "train": train_flow,
     "entrainement": train_flow,
     "evaluate": evaluate_flow,
+    "predict": predict_flow,
+    "install": install_flow,
+    "clean": clean_flow,
     "code": code_flow,
 }
 

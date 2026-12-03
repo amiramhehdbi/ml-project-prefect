@@ -10,6 +10,14 @@ venv/
 .venv/
 env/
 
+# Data files
+data/
+
+# Generated models
+*.joblib
+*.pkl
+*.model
+
 # Testing and coverage
 .pytest_cache/
 .coverage
@@ -27,4 +35,9 @@ Thumbs.db
 # Environment variables and secrets
 .env
 .env.*
+
+# Backup files
+*.backup
+*.bak
+*~
 

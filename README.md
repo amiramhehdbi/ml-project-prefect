@@ -48,3 +48,4 @@ python3 main.py --train --model knn    # modèle KNN (comparaison)
 jupyter notebook               # ouvrir pipeline_demo.ipynb
 ```
 # Webhook integration test
+Webhook demo 2026-12-04T11:20:36+01:00

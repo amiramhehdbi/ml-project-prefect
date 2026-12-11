@@ -41,3 +41,15 @@ Thumbs.db
 *.bak
 *~
 
+
+# MLflow
+mlflow.db
+mlflow.db-*
+mlruns/
+mlartifacts/
+mlflow.log
+
+# Runtime files and local backups
+mlflow.pid
+uvicorn.log
+model_pipeline_before_experiments.py

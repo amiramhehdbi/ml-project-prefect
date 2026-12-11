@@ -13,8 +13,11 @@ Fonctions :
 
 import os
 import urllib.request
+import subprocess  # nosec B404
 
 import joblib
+import mlflow
+import mlflow.sklearn
 import pandas as pd
 from sklearn.compose import ColumnTransformer
 from sklearn.impute import SimpleImputer
@@ -183,21 +186,96 @@ def prepare_data(data_dir="data", preprocessor_path="preprocessor.joblib"):
 # ======================================================================
 # 2) train_model
 # ======================================================================
-def train_model(x_train, y_train, model_name="decision_tree"):
+def _configure_mlflow():
+    """Configure le serveur et l'expérience MLflow."""
+    tracking_uri = os.getenv(
+        "MLFLOW_TRACKING_URI",
+        "http://127.0.0.1:5000",
+    )
+    mlflow.set_tracking_uri(tracking_uri)
+    mlflow.set_experiment("Adult_Census_Income")
+
+
+def train_model(
+    x_train,
+    y_train,
+    model_name="decision_tree",
+    mlflow_tracking=False,
+    max_depth=10,
+):
     """
     Entraîne un modèle de classification.
-    model_name : "decision_tree" (modèle retenu) ou "knn" (comparaison).
+
+    mlflow_tracking : active le suivi MLflow si True.
     """
     if model_name == "decision_tree":
         model = DecisionTreeClassifier(
-            max_depth=10, class_weight="balanced", random_state=42
+            max_depth=max_depth,
+            class_weight="balanced",
+            random_state=42,
         )
+        params = {
+            "model_name": model_name,
+            "max_depth": max_depth,
+            "class_weight": "balanced",
+            "random_state": 42,
+        }
+
     elif model_name == "knn":
         model = KNeighborsClassifier(n_neighbors=15)
+        params = {
+            "model_name": model_name,
+            "n_neighbors": 15,
+        }
+
     else:
         raise ValueError("model_name doit être 'decision_tree' ou 'knn'")
 
     model.fit(x_train, y_train)
+
+    if mlflow_tracking:
+        _configure_mlflow()
+
+        try:
+            git_commit = subprocess.run(  # nosec B603, B607
+                ["git", "rev-parse", "--short", "HEAD"],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+        except (subprocess.CalledProcessError, OSError):
+            git_commit = "unknown"
+
+        with mlflow.start_run(run_name=f"{model_name}_training") as run:
+            mlflow.log_params(params)
+            mlflow.log_params(
+                {
+                    "n_train_samples": len(y_train),
+                    "n_features": x_train.shape[1],
+                }
+            )
+            mlflow.set_tags(
+                {
+                    "project": "Adult Census Income",
+                    "model_name": model_name,
+                    "git_commit": git_commit,
+                }
+            )
+
+            input_example = x_train[:5]
+            if hasattr(input_example, "toarray"):
+                input_example = input_example.toarray()
+
+            mlflow.sklearn.log_model(
+                model,
+                name="model",
+                input_example=input_example,
+                skops_trusted_types=["sklearn.tree._tree.Tree"],
+            )
+
+            model._mlflow_run_id = run.info.run_id
+            print(f"MLflow Run ID: {run.info.run_id}")
+
     return model
 
 
@@ -205,7 +283,7 @@ def train_model(x_train, y_train, model_name="decision_tree"):
 # 3) evaluate_model
 # ======================================================================
 def evaluate_model(model, x_test, y_test):
-    """Évalue le modèle sur le jeu de test et le compare aux seuils de la Phase 1."""
+    """Évalue le modèle et enregistre les métriques dans MLflow si activé."""
     if len(set(y_test)) < 2:
         raise ValueError(
             "Les données de test doivent contenir les deux classes (0 et 1)."
@@ -229,9 +307,48 @@ def evaluate_model(model, x_test, y_test):
     print(f"Accuracy: {metrics['Accuracy']:.4f}")
     print(f"Faux positifs (FP) : {fp}  |  Faux négatifs (FN) : {fn}\n")
     print("Critères de succès (Phase 1) :")
+
     for name, minimum in SUCCESS_CRITERIA.items():
         status = "OK " if metrics[name] >= minimum else "NON"
         print(f"  [{status}] {name:15s} = {metrics[name]:.4f}  (minimum {minimum})")
+
+    run_id = getattr(model, "_mlflow_run_id", None)
+
+    if run_id:
+        _configure_mlflow()
+
+        report = classification_report(
+            y_test,
+            y_pred,
+            target_names=["<=50K", ">50K"],
+            output_dict=True,
+        )
+
+        with mlflow.start_run(run_id=run_id):
+            mlflow.log_metrics(
+                {
+                    "accuracy": float(metrics["Accuracy"]),
+                    "precision_gt50k": float(metrics["Precision (>50K)"]),
+                    "recall_gt50k": float(metrics["Recall (>50K)"]),
+                    "f1_gt50k": float(metrics["F1 (>50K)"]),
+                    "roc_auc": float(metrics["ROC-AUC"]),
+                    "false_positives": float(fp),
+                    "false_negatives": float(fn),
+                }
+            )
+
+            mlflow.log_dict(report, "evaluation/classification_report.json")
+
+            mlflow.log_dict(
+                {
+                    "labels": ["<=50K", ">50K"],
+                    "matrix": [[int(tn), int(fp)], [int(fn), int(tp)]],
+                },
+                "evaluation/confusion_matrix.json",
+            )
+
+        print(f"Métriques enregistrées dans MLflow Run : {run_id}")
+
     return metrics
 
 

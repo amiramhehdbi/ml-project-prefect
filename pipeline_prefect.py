@@ -7,7 +7,7 @@ Flows:
 
 import argparse
 import shutil
-import subprocess
+import subprocess  # nosec B404
 import sys
 from pathlib import Path
 
@@ -35,7 +35,7 @@ def _run(command):
     logger = get_run_logger()
     logger.info("Commande : %s", " ".join(command))
 
-    result = subprocess.run(
+    result = subprocess.run(  # nosec B603
         command,
         cwd=PROJECT_DIR,
         capture_output=True,
@@ -124,7 +124,12 @@ def prepare_data_task():
 
 @task(name="3. Entraînement du modèle")
 def train_model_task(x_train, y_train):
-    return train_model(x_train, y_train)
+    """Entraîne le modèle et active le suivi MLflow."""
+    return train_model(
+        x_train,
+        y_train,
+        mlflow_tracking=True,
+    )
 
 
 @task(name="4. Sauvegarder le modèle")
@@ -255,6 +260,37 @@ def predict_flow():
     return predict_saved_model_task(model, x_test)
 
 
+@flow(name="api")
+def api_flow():
+    """Lancer l'API FastAPI avec Uvicorn."""
+    logger = get_run_logger()
+    log_path = PROJECT_DIR / "uvicorn.log"
+
+    command = [
+        sys.executable,
+        "-m",
+        "uvicorn",
+        "app:app",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8001",
+    ]
+
+    with open(log_path, "a", encoding="utf-8") as log_file:
+        process = subprocess.Popen(  # nosec B603
+            command,
+            cwd=PROJECT_DIR,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+
+    logger.info("API FastAPI lancée avec PID : %s", process.pid)
+    logger.info("Documentation : http://127.0.0.1:8001/docs")
+    logger.info("Logs : %s", log_path)
+
+
 @flow(name="all")
 def all_flow():
     """Pipeline complète du projet Adult Census Income."""
@@ -293,6 +329,7 @@ FLOWS = {
     "entrainement": train_flow,
     "evaluate": evaluate_flow,
     "predict": predict_flow,
+    "api": api_flow,
     "install": install_flow,
     "clean": clean_flow,
     "code": code_flow,
